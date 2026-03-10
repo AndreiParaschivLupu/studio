@@ -1,24 +1,29 @@
 
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useState, useEffect, Suspense } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { WordCard } from "@/components/game/WordCard";
 import { GameStats } from "@/components/game/GameStats";
 import { SpymasterControls } from "@/components/game/SpymasterControls";
 import { OperativeControls } from "@/components/game/OperativeControls";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, Team, Role, GameState, Clue } from "@/lib/game-types";
-import { generateBoard } from "@/lib/game-utils";
-import { ChevronLeft, Info, RefreshCw, Share2 } from "lucide-react";
+import { generateBoard, getAssignedRole } from "@/lib/game-utils";
+import { ChevronLeft, Info, RefreshCw, Share2, User, ShieldCheck } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { cn } from "@/lib/utils";
 
-export default function RoomPage() {
+function RoomContent() {
   const { id } = useParams();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { toast } = useToast();
+
+  // Determine player index (simulated for prototype via ?p=0,1,2...)
+  const playerIndex = parseInt(searchParams.get("p") || "0");
+  const assigned = getAssignedRole(id as string, playerIndex);
 
   // Local game state (mocking real-time sync for this prototype)
   const [gameState, setGameState] = useState<GameState>({
@@ -33,13 +38,14 @@ export default function RoomPage() {
     history: []
   });
 
-  // Player state
-  const [role, setRole] = useState<Role>('operative');
-  const [team, setTeam] = useState<Team>('red');
+  // Locked roles based on assignment
+  const role = assigned.role;
+  const team = assigned.team;
 
   useEffect(() => {
     // Initial board setup
-    const startingTeam = Math.random() > 0.5 ? 'red' : 'blue';
+    // For prototype consistency, use a deterministic starting team based on roomId
+    const startingTeam = (id as string).length % 2 === 0 ? 'red' : 'blue';
     const cards = generateBoard(startingTeam);
     const redScore = cards.filter(c => c.type === 'red').length;
     const blueScore = cards.filter(c => c.type === 'blue').length;
@@ -137,20 +143,27 @@ export default function RoomPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <Tabs value={team} onValueChange={(v) => setTeam(v as Team)} className="hidden sm:block">
-              <TabsList className="bg-muted/50">
-                <TabsTrigger value="red" className="data-[state=active]:bg-red-600 data-[state=active]:text-white">RED</TabsTrigger>
-                <TabsTrigger value="blue" className="data-[state=active]:bg-primary data-[state=active]:text-white">BLUE</TabsTrigger>
-              </TabsList>
-            </Tabs>
-            <Tabs value={role} onValueChange={(v) => setRole(v as Role)}>
-              <TabsList className="bg-muted/50">
-                <TabsTrigger value="operative">OPERATIVE</TabsTrigger>
-                <TabsTrigger value="spymaster">SPYMASTER</TabsTrigger>
-              </TabsList>
-            </Tabs>
-            <Button variant="outline" size="icon" onClick={handleShare}>
+          <div className="flex items-center gap-4">
+            {/* Identity Badge (Locked) */}
+            <div className={cn(
+              "flex items-center gap-3 px-4 py-2 rounded-2xl border-2 transition-all shadow-sm",
+              team === 'red' ? "bg-red-600/10 border-red-600/30 text-red-500" : "bg-primary/10 border-primary/30 text-primary"
+            )}>
+              <div className="flex flex-col items-end">
+                <span className="text-[10px] font-black uppercase tracking-widest opacity-70">Assigned Profile</span>
+                <span className="text-sm font-bold tracking-tighter uppercase italic">
+                  {team} {role}
+                </span>
+              </div>
+              <div className={cn(
+                "p-2 rounded-xl",
+                team === 'red' ? "bg-red-600 text-white" : "bg-primary text-white"
+              )}>
+                {role === 'spymaster' ? <ShieldCheck className="w-4 h-4" /> : <User className="w-4 h-4" />}
+              </div>
+            </div>
+
+            <Button variant="outline" size="icon" onClick={handleShare} className="rounded-xl">
               <Share2 className="w-4 h-4" />
             </Button>
           </div>
@@ -219,5 +232,17 @@ export default function RoomPage() {
         </div>
       </main>
     </div>
+  );
+}
+
+export default function RoomPage() {
+  return (
+    <Suspense fallback={
+      <div className="min-h-screen flex items-center justify-center">
+        <RefreshCw className="w-8 h-8 animate-spin text-primary" />
+      </div>
+    }>
+      <RoomContent />
+    </Suspense>
   );
 }
