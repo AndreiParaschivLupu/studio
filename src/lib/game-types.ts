@@ -15,14 +15,22 @@ export interface Clue {
   count: number;
 }
 
+export interface Player {
+  id: string; // Using playerIndex as ID for this prototype
+  team: Team;
+  role: Role;
+}
+
 export interface GameState {
   roomId: string;
   cards: Card[];
   turn: Team;
+  phase: 'clue' | 'guess';
   clue: Clue | null;
   redScore: number;
   blueScore: number;
   winner: Team | null;
   status: 'lobby' | 'playing' | 'ended';
-  history: string[];
+  votes: Record<number, string[]>; // cardId -> array of playerIds
+  players: Player[];
 }

@@ -9,11 +9,13 @@ import { SpymasterControls } from "@/components/game/SpymasterControls";
 import { OperativeControls } from "@/components/game/OperativeControls";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Card, Team, Role, GameState, Clue } from "@/lib/game-types";
-import { generateBoard, getAssignedRole } from "@/lib/game-utils";
+import { Team, Role, GameState, Clue, Player } from "@/lib/game-types";
 import { ChevronLeft, Info, RefreshCw, Share2, User, ShieldCheck } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
+import { db } from "@/lib/firebase";
+import { doc, onSnapshot } from "firebase/firestore";
+import { joinRoom, submitClue as submitClueToDb, castVote, endTurn as endTurnInDb } from "@/lib/game-service";
 
 function RoomContent() {
   const { id } = useParams();
@@ -21,89 +23,41 @@ function RoomContent() {
   const searchParams = useSearchParams();
   const { toast } = useToast();
 
-  // Determine player index (simulated for prototype via ?p=0,1,2...)
   const playerIndex = parseInt(searchParams.get("p") || "0");
-  const assigned = getAssignedRole(id as string, playerIndex);
-
-  // Local game state (mocking real-time sync for this prototype)
-  const [gameState, setGameState] = useState<GameState>({
-    roomId: id as string,
-    cards: [],
-    turn: 'red',
-    clue: null,
-    redScore: 0,
-    blueScore: 0,
-    winner: null,
-    status: 'playing',
-    history: []
-  });
-
-  // Locked roles based on assignment
-  const role = assigned.role;
-  const team = assigned.team;
+  const [player, setPlayer] = useState<Player | null>(null);
+  const [gameState, setGameState] = useState<GameState | null>(null);
 
   useEffect(() => {
-    // Initial board setup
-    // For prototype consistency, use a deterministic starting team based on roomId
-    const startingTeam = (id as string).length % 2 === 0 ? 'red' : 'blue';
-    const cards = generateBoard(startingTeam);
-    const redScore = cards.filter(c => c.type === 'red').length;
-    const blueScore = cards.filter(c => c.type === 'blue').length;
-    
-    setGameState(prev => ({
-      ...prev,
-      cards,
-      turn: startingTeam,
-      redScore,
-      blueScore
-    }));
-  }, [id]);
+    if (!id) return;
+
+    // Join room and get assigned role
+    joinRoom(id as string, playerIndex).then(setPlayer);
+
+    // Sync state
+    const unsubscribe = onSnapshot(doc(db, "rooms", id as string), (snap) => {
+      if (snap.exists()) {
+        setGameState(snap.data() as GameState);
+      }
+    });
+
+    return () => unsubscribe();
+  }, [id, playerIndex]);
+
+  if (!gameState || !player) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <RefreshCw className="w-8 h-8 animate-spin text-primary" />
+      </div>
+    );
+  }
 
   const handleReveal = (cardId: number) => {
     if (gameState.winner) return;
-
-    setGameState(prev => {
-      const card = prev.cards.find(c => c.id === cardId);
-      if (!card || card.revealed) return prev;
-
-      const newCards = prev.cards.map(c => 
-        c.id === cardId ? { ...c, revealed: true } : c
-      );
-
-      let nextTurn = prev.turn;
-      let redScore = prev.redScore;
-      let blueScore = prev.blueScore;
-      let winner = prev.winner;
-
-      if (card.type === 'red') {
-        redScore--;
-        if (prev.turn === 'blue') nextTurn = 'red';
-      } else if (card.type === 'blue') {
-        blueScore--;
-        if (prev.turn === 'red') nextTurn = 'blue';
-      } else if (card.type === 'neutral') {
-        nextTurn = prev.turn === 'red' ? 'blue' : 'red';
-      } else if (card.type === 'assassin') {
-        winner = prev.turn === 'red' ? 'blue' : 'red';
-      }
-
-      if (redScore === 0) winner = 'red';
-      if (blueScore === 0) winner = 'blue';
-
-      return {
-        ...prev,
-        cards: newCards,
-        redScore,
-        blueScore,
-        turn: nextTurn,
-        winner,
-        clue: nextTurn !== prev.turn ? null : prev.clue
-      };
-    });
+    castVote(id as string, cardId, player.id);
   };
 
   const handleSubmitClue = (clue: Clue) => {
-    setGameState(prev => ({ ...prev, clue }));
+    submitClueToDb(id as string, clue);
     toast({
       title: "Transmission Received",
       description: `Clue: ${clue.word.toUpperCase()} for ${clue.count}`,
@@ -111,11 +65,7 @@ function RoomContent() {
   };
 
   const handleEndTurn = () => {
-    setGameState(prev => ({
-      ...prev,
-      turn: prev.turn === 'red' ? 'blue' : 'red',
-      clue: null
-    }));
+    endTurnInDb(id as string);
   };
 
   const handleShare = () => {
@@ -126,9 +76,10 @@ function RoomContent() {
     });
   };
 
+  const teamOperatives = gameState.players.filter(p => p.team === gameState.turn && p.role === 'operative');
+
   return (
     <div className="min-h-screen bg-background pb-20">
-      {/* Header Bar */}
       <header className="sticky top-0 z-50 w-full bg-background/80 backdrop-blur border-b border-white/5 p-4">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-4">
@@ -144,22 +95,21 @@ function RoomContent() {
           </div>
 
           <div className="flex items-center gap-4">
-            {/* Identity Badge (Locked) */}
             <div className={cn(
               "flex items-center gap-3 px-4 py-2 rounded-2xl border-2 transition-all shadow-sm",
-              team === 'red' ? "bg-red-600/10 border-red-600/30 text-red-500" : "bg-primary/10 border-primary/30 text-primary"
+              player.team === 'red' ? "bg-red-600/10 border-red-600/30 text-red-500" : "bg-primary/10 border-primary/30 text-primary"
             )}>
               <div className="flex flex-col items-end">
                 <span className="text-[10px] font-black uppercase tracking-widest opacity-70">Assigned Profile</span>
                 <span className="text-sm font-bold tracking-tighter uppercase italic">
-                  {team} {role}
+                  {player.team} {player.role}
                 </span>
               </div>
               <div className={cn(
                 "p-2 rounded-xl",
-                team === 'red' ? "bg-red-600 text-white" : "bg-primary text-white"
+                player.team === 'red' ? "bg-red-600 text-white" : "bg-primary text-white"
               )}>
-                {role === 'spymaster' ? <ShieldCheck className="w-4 h-4" /> : <User className="w-4 h-4" />}
+                {player.role === 'spymaster' ? <ShieldCheck className="w-4 h-4" /> : <User className="w-4 h-4" />}
               </div>
             </div>
 
@@ -179,56 +129,52 @@ function RoomContent() {
           winner={gameState.winner}
         />
 
-        {/* 5x5 Grid */}
         <div className="grid grid-cols-5 gap-2 md:gap-4 mb-12">
           {gameState.cards.map((card) => (
             <WordCard 
               key={card.id}
               card={card}
-              role={role}
-              myTeam={team}
+              role={player.role}
+              myTeam={player.team}
+              myId={player.id}
               currentTurn={gameState.turn}
+              votes={gameState.votes[card.id] || []}
+              teamOperatives={teamOperatives}
               onReveal={handleReveal}
-              disabled={!!gameState.winner || (role === 'operative' && !gameState.clue)}
+              disabled={!!gameState.winner || (player.role === 'operative' && (gameState.phase !== 'guess' || player.team !== gameState.turn))}
             />
           ))}
         </div>
 
-        {/* Controls Overlay */}
         <div className="fixed bottom-6 left-0 right-0 z-50 px-4 pointer-events-none">
           <div className="max-w-md mx-auto pointer-events-auto">
-            {role === 'spymaster' ? (
+            {player.role === 'spymaster' ? (
               <SpymasterControls 
-                myTeam={team}
+                myTeam={player.team}
                 currentTurn={gameState.turn}
                 onSubmitClue={handleSubmitClue}
-                disabled={!!gameState.winner || !!gameState.clue}
+                disabled={!!gameState.winner || gameState.phase !== 'clue'}
               />
             ) : (
               <OperativeControls 
-                myTeam={team}
+                myTeam={player.team}
                 currentTurn={gameState.turn}
                 onEndTurn={handleEndTurn}
-                disabled={!!gameState.winner || !gameState.clue}
+                disabled={!!gameState.winner || gameState.phase !== 'guess'}
               />
             )}
           </div>
         </div>
         
-        {/* Footer Info */}
         <div className="flex flex-col items-center gap-4 text-center opacity-40">
           <div className="flex items-center gap-2">
             <Info className="w-4 h-4" />
             <p className="text-sm font-medium">
-              {role === 'spymaster' 
-                ? "You see all card types. Give a clue and a number to help your team find their words." 
-                : "Awaiting instructions from your Spymaster. Tap a card to confirm your guess."}
+              {player.role === 'spymaster' 
+                ? (gameState.phase === 'clue' && gameState.turn === player.team ? "Submit your clue to begin the field operation." : "Awaiting operative field analysis.") 
+                : (gameState.phase === 'guess' && gameState.turn === player.team ? "Tap a card to signal your choice. Consensus required if other operatives are active." : "Waiting for intelligence update.")}
             </p>
           </div>
-          <Button variant="link" className="text-muted-foreground" onClick={() => window.location.reload()}>
-            <RefreshCw className="w-3 h-3 mr-2" />
-            REBOOT SESSION
-          </Button>
         </div>
       </main>
     </div>
@@ -237,11 +183,7 @@ function RoomContent() {
 
 export default function RoomPage() {
   return (
-    <Suspense fallback={
-      <div className="min-h-screen flex items-center justify-center">
-        <RefreshCw className="w-8 h-8 animate-spin text-primary" />
-      </div>
-    }>
+    <Suspense fallback={<div className="min-h-screen flex items-center justify-center"><RefreshCw className="w-8 h-8 animate-spin text-primary" /></div>}>
       <RoomContent />
     </Suspense>
   );
