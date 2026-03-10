@@ -1,0 +1,23 @@
+
+{
+  "placeholderImages": [
+    {
+      "id": "hero-bg",
+      "description": "Abstract strategic network background",
+      "imageUrl": "https://picsum.photos/seed/spy-network/1200/800",
+      "imageHint": "spy strategy"
+    },
+    {
+      "id": "agent-red",
+      "description": "Red agent silhouette",
+      "imageUrl": "https://picsum.photos/seed/red-agent/400/400",
+      "imageHint": "red spy"
+    },
+    {
+      "id": "agent-blue",
+      "description": "Blue agent silhouette",
+      "imageUrl": "https://picsum.photos/seed/blue-agent/400/400",
+      "imageHint": "blue spy"
+    }
+  ]
+}
