@@ -4,19 +4,26 @@ import { generateBoard, getAssignedRole } from "./game-utils";
 
 /**
  * Local state mock for the game service.
- * Since Firestore is being rolled back, this manages state in-memory for the current tab.
+ * Manages state in-memory for the current tab.
  */
 
 export const createInitialState = (roomId: string): GameState => {
-  const startingTeam = roomId.length % 2 === 0 ? 'red' : 'blue';
+  // Determine which team starts with more clues (9 vs 8)
+  const startingTeam: Team = roomId.length % 2 === 0 ? 'red' : 'blue';
   const cards = generateBoard(startingTeam);
   const redScore = cards.filter(c => c.type === 'red').length;
   const blueScore = cards.filter(c => c.type === 'blue').length;
 
+  // Mock a full room of 8 players for role assignment logic to work
+  const players: Player[] = Array.from({ length: 8 }, (_, i) => ({
+    ...getPlayerProfile(roomId, i),
+    id: i.toString()
+  }));
+
   return {
     roomId,
     cards,
-    turn: startingTeam,
+    turn: startingTeam, // Team X (more clues) starts
     phase: 'clue',
     clue: null,
     redScore,
@@ -24,7 +31,7 @@ export const createInitialState = (roomId: string): GameState => {
     winner: null,
     status: 'playing',
     votes: {},
-    players: []
+    players
   };
 };
 
@@ -37,7 +44,6 @@ export const getPlayerProfile = (roomId: string, playerIndex: number): Player =>
   };
 };
 
-// These functions now operate on local state provided by the component
 export function processClueSubmission(state: GameState, clue: Clue): GameState {
   return {
     ...state,
@@ -48,6 +54,7 @@ export function processClueSubmission(state: GameState, clue: Clue): GameState {
 }
 
 export function processEndTurn(state: GameState): GameState {
+  // Sequence: X -> Y -> X. Simply alternate turn on manual end.
   return {
     ...state,
     turn: state.turn === 'red' ? 'blue' : 'red',
@@ -60,22 +67,33 @@ export function processEndTurn(state: GameState): GameState {
 export function processVote(state: GameState, cardId: number, playerId: string): GameState {
   if (state.winner) return state;
 
+  const player = state.players.find(p => p.id === playerId);
+  if (!player || player.team !== state.turn || player.role !== 'operative') return state;
+
   const currentVotes = state.votes[cardId] || [];
   const isAdding = !currentVotes.includes(playerId);
   
   const updatedVotes = { ...state.votes };
-  // Clear other votes for this player
+  
+  // Clear other votes for this player (one vote at a time)
   Object.keys(updatedVotes).forEach(cid => {
-    updatedVotes[Number(cid)] = (updatedVotes[Number(cid)] || []).filter(id => id !== playerId);
+    const numericCid = Number(cid);
+    updatedVotes[numericCid] = (updatedVotes[numericCid] || []).filter(id => id !== playerId);
   });
 
   if (isAdding) {
     updatedVotes[cardId] = [...(updatedVotes[cardId] || []), playerId];
   }
 
-  // Check consensus (For local rollback, we assume consensus is 1 vote if testing solo)
-  // In a real multi-player scenario, this would be based on players list
-  if (updatedVotes[cardId].length >= 1) {
+  // Consensus Logic: 
+  // We need agreement from ALL active operatives on the current team.
+  // In this local prototype, we'll assume consensus is reached if the current player votes,
+  // OR if we want to simulate multiple players, we check against the total operatives assigned to that team.
+  const teamOperatives = state.players.filter(p => p.team === state.turn && p.role === 'operative');
+  const requiredVotes = teamOperatives.length;
+  const actualVotes = updatedVotes[cardId].length;
+
+  if (actualVotes >= requiredVotes) {
     const card = state.cards.find(c => c.id === cardId)!;
     const newCards = state.cards.map(c => 
       c.id === cardId ? { ...c, revealed: true } : c
@@ -118,7 +136,7 @@ export function processVote(state: GameState, cardId: number, playerId: string):
       phase: nextPhase,
       winner,
       clue: nextPhase === 'clue' ? null : state.clue,
-      votes: {}
+      votes: {} // Reset votes after a reveal
     };
   }
 

@@ -9,13 +9,12 @@ import { SpymasterControls } from "@/components/game/SpymasterControls";
 import { OperativeControls } from "@/components/game/OperativeControls";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Team, Role, GameState, Clue, Player } from "@/lib/game-types";
-import { ChevronLeft, Info, RefreshCw, Share2, User, ShieldCheck, AlertCircle } from "lucide-react";
+import { GameState, Clue, Player } from "@/lib/game-types";
+import { ChevronLeft, Info, RefreshCw, Share2, User, ShieldCheck } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { 
   createInitialState, 
-  getPlayerProfile, 
   processClueSubmission, 
   processEndTurn, 
   processVote 
@@ -35,9 +34,11 @@ function RoomContent() {
     if (!id) return;
     
     // Initialize local session
-    const profile = getPlayerProfile(id as string, playerIndex);
+    const initialState = createInitialState(id as string);
+    const profile = initialState.players.find(p => p.id === playerIndex.toString()) || initialState.players[0];
+    
     setPlayer(profile);
-    setGameState(createInitialState(id as string));
+    setGameState(initialState);
   }, [id, playerIndex]);
 
   if (!gameState || !player) {
@@ -74,8 +75,8 @@ function RoomContent() {
     });
   };
 
-  // For local mode, we assume this player is the only one in the room for consensus
-  const teamOperatives = [player].filter(p => p.team === gameState.turn && p.role === 'operative');
+  // Only show operatives for the team whose turn it currently is
+  const currentTeamOperatives = gameState.players.filter(p => p.team === gameState.turn && p.role === 'operative');
 
   return (
     <div className="min-h-screen bg-background pb-20">
@@ -138,7 +139,7 @@ function RoomContent() {
               myId={player.id}
               currentTurn={gameState.turn}
               votes={gameState.votes[card.id] || []}
-              teamOperatives={teamOperatives}
+              teamOperatives={currentTeamOperatives}
               onReveal={handleReveal}
               disabled={!!gameState.winner || (player.role === 'operative' && (gameState.phase !== 'guess' || player.team !== gameState.turn))}
             />
@@ -171,7 +172,7 @@ function RoomContent() {
             <p className="text-sm font-medium">
               {player.role === 'spymaster' 
                 ? (gameState.phase === 'clue' && gameState.turn === player.team ? "Submit intel to guide your operatives." : "Awaiting operative field report.") 
-                : (gameState.phase === 'guess' && gameState.turn === player.team ? "Select a card to confirm intelligence." : "Waiting for intelligence update.")}
+                : (gameState.phase === 'guess' && gameState.turn === player.team ? `Waiting for consensus (${(gameState.votes[Object.keys(gameState.votes)[0] as any]?.length || 0)}/${currentTeamOperatives.length} votes cast)` : "Waiting for intelligence update.")}
             </p>
           </div>
         </div>
