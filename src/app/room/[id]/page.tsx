@@ -13,9 +13,13 @@ import { Team, Role, GameState, Clue, Player } from "@/lib/game-types";
 import { ChevronLeft, Info, RefreshCw, Share2, User, ShieldCheck, AlertCircle } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import { db } from "@/lib/firebase";
-import { doc, onSnapshot } from "firebase/firestore";
-import { joinRoom, submitClue as submitClueToDb, castVote, endTurn as endTurnInDb } from "@/lib/game-service";
+import { 
+  createInitialState, 
+  getPlayerProfile, 
+  processClueSubmission, 
+  processEndTurn, 
+  processVote 
+} from "@/lib/game-service";
 
 function RoomContent() {
   const { id } = useParams();
@@ -26,67 +30,32 @@ function RoomContent() {
   const playerIndex = parseInt(searchParams.get("p") || "0");
   const [player, setPlayer] = useState<Player | null>(null);
   const [gameState, setGameState] = useState<GameState | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!id) return;
-
-    let isMounted = true;
-
-    joinRoom(id as string, playerIndex)
-      .then((assignedPlayer) => {
-        if (isMounted) setPlayer(assignedPlayer);
-      })
-      .catch((err) => {
-        if (isMounted) setError("Failed to initialize mission profile.");
-        console.error(err);
-      });
-
-    const unsubscribe = onSnapshot(
-      doc(db, "rooms", id as string),
-      (snap) => {
-        if (snap.exists() && isMounted) {
-          setGameState(snap.data() as GameState);
-        }
-      },
-      (err) => {
-        if (isMounted) setError("Signal lost. Check your connection.");
-        console.error(err);
-      }
-    );
-
-    return () => {
-      isMounted = false;
-      unsubscribe();
-    };
+    
+    // Initialize local session
+    const profile = getPlayerProfile(id as string, playerIndex);
+    setPlayer(profile);
+    setGameState(createInitialState(id as string));
   }, [id, playerIndex]);
-
-  if (error) {
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center gap-4">
-        <AlertCircle className="w-12 h-12 text-destructive" />
-        <p className="text-xl font-bold uppercase tracking-tighter">{error}</p>
-        <Button onClick={() => window.location.reload()} variant="outline">Retry Sync</Button>
-      </div>
-    );
-  }
 
   if (!gameState || !player) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-4">
         <RefreshCw className="w-8 h-8 animate-spin text-primary" />
-        <p className="text-xs font-black uppercase tracking-widest opacity-40">Decrypting Channel...</p>
+        <p className="text-xs font-black uppercase tracking-widest opacity-40">Loading Mission Data...</p>
       </div>
     );
   }
 
   const handleReveal = (cardId: number) => {
     if (gameState.winner) return;
-    castVote(id as string, cardId, player.id);
+    setGameState(prev => prev ? processVote(prev, cardId, player.id) : null);
   };
 
   const handleSubmitClue = (clue: Clue) => {
-    submitClueToDb(id as string, clue);
+    setGameState(prev => prev ? processClueSubmission(prev, clue) : null);
     toast({
       title: "Transmission Received",
       description: `Clue: ${clue.word.toUpperCase()} for ${clue.count}`,
@@ -94,7 +63,7 @@ function RoomContent() {
   };
 
   const handleEndTurn = () => {
-    endTurnInDb(id as string);
+    setGameState(prev => prev ? processEndTurn(prev) : null);
   };
 
   const handleShare = () => {
@@ -105,7 +74,8 @@ function RoomContent() {
     });
   };
 
-  const teamOperatives = gameState.players.filter(p => p.team === gameState.turn && p.role === 'operative');
+  // For local mode, we assume this player is the only one in the room for consensus
+  const teamOperatives = [player].filter(p => p.team === gameState.turn && p.role === 'operative');
 
   return (
     <div className="min-h-screen bg-background pb-20">
@@ -119,7 +89,7 @@ function RoomContent() {
               <h2 className="text-xl font-black italic tracking-tighter uppercase">
                 Room <span className="text-secondary">{id}</span>
               </h2>
-              <Badge variant="outline" className="text-[10px] opacity-60">ENCRYPTED CHANNEL</Badge>
+              <Badge variant="outline" className="text-[10px] opacity-60">LOCAL SESSION</Badge>
             </div>
           </div>
 
@@ -200,8 +170,8 @@ function RoomContent() {
             <Info className="w-4 h-4" />
             <p className="text-sm font-medium">
               {player.role === 'spymaster' 
-                ? (gameState.phase === 'clue' && gameState.turn === player.team ? "Submit your clue to begin the field operation." : "Awaiting operative field analysis.") 
-                : (gameState.phase === 'guess' && gameState.turn === player.team ? "Tap a card to signal your choice. Consensus required if other operatives are active." : "Waiting for intelligence update.")}
+                ? (gameState.phase === 'clue' && gameState.turn === player.team ? "Submit intel to guide your operatives." : "Awaiting operative field report.") 
+                : (gameState.phase === 'guess' && gameState.turn === player.team ? "Select a card to confirm intelligence." : "Waiting for intelligence update.")}
             </p>
           </div>
         </div>
