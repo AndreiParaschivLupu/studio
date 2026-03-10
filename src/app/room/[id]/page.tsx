@@ -10,7 +10,7 @@ import { OperativeControls } from "@/components/game/OperativeControls";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Team, Role, GameState, Clue, Player } from "@/lib/game-types";
-import { ChevronLeft, Info, RefreshCw, Share2, User, ShieldCheck } from "lucide-react";
+import { ChevronLeft, Info, RefreshCw, Share2, User, ShieldCheck, AlertCircle } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { db } from "@/lib/firebase";
@@ -26,27 +26,56 @@ function RoomContent() {
   const playerIndex = parseInt(searchParams.get("p") || "0");
   const [player, setPlayer] = useState<Player | null>(null);
   const [gameState, setGameState] = useState<GameState | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!id) return;
 
-    // Join room and get assigned role
-    joinRoom(id as string, playerIndex).then(setPlayer);
+    let isMounted = true;
 
-    // Sync state
-    const unsubscribe = onSnapshot(doc(db, "rooms", id as string), (snap) => {
-      if (snap.exists()) {
-        setGameState(snap.data() as GameState);
+    joinRoom(id as string, playerIndex)
+      .then((assignedPlayer) => {
+        if (isMounted) setPlayer(assignedPlayer);
+      })
+      .catch((err) => {
+        if (isMounted) setError("Failed to initialize mission profile.");
+        console.error(err);
+      });
+
+    const unsubscribe = onSnapshot(
+      doc(db, "rooms", id as string),
+      (snap) => {
+        if (snap.exists() && isMounted) {
+          setGameState(snap.data() as GameState);
+        }
+      },
+      (err) => {
+        if (isMounted) setError("Signal lost. Check your connection.");
+        console.error(err);
       }
-    });
+    );
 
-    return () => unsubscribe();
+    return () => {
+      isMounted = false;
+      unsubscribe();
+    };
   }, [id, playerIndex]);
+
+  if (error) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4">
+        <AlertCircle className="w-12 h-12 text-destructive" />
+        <p className="text-xl font-bold uppercase tracking-tighter">{error}</p>
+        <Button onClick={() => window.location.reload()} variant="outline">Retry Sync</Button>
+      </div>
+    );
+  }
 
   if (!gameState || !player) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4">
         <RefreshCw className="w-8 h-8 animate-spin text-primary" />
+        <p className="text-xs font-black uppercase tracking-widest opacity-40">Decrypting Channel...</p>
       </div>
     );
   }

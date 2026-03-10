@@ -3,11 +3,11 @@ import { db } from "./firebase";
 import { 
   doc, 
   setDoc, 
-  onSnapshot, 
   updateDoc, 
-  getDoc 
+  getDoc,
+  runTransaction
 } from "firebase/firestore";
-import { GameState, Card, Team, Role, Player, Clue } from "./game-types";
+import { GameState, Team, Player, Clue } from "./game-types";
 import { generateBoard, getAssignedRole } from "./game-utils";
 
 export const createRoom = async (roomId: string) => {
@@ -31,16 +31,12 @@ export const createRoom = async (roomId: string) => {
   };
 
   await setDoc(doc(db, "rooms", roomId), initialState);
+  return initialState;
 };
 
-export const joinRoom = async (roomId: string, playerIndex: number) => {
+export const joinRoom = async (roomId: string, playerIndex: number): Promise<Player> => {
   const roomRef = doc(db, "rooms", roomId);
-  const snap = await getDoc(roomRef);
   
-  if (!snap.exists()) {
-    await createRoom(roomId);
-  }
-
   const assigned = getAssignedRole(roomId, playerIndex);
   const player: Player = {
     id: playerIndex.toString(),
@@ -48,13 +44,27 @@ export const joinRoom = async (roomId: string, playerIndex: number) => {
     role: assigned.role
   };
 
-  const currentData = (await getDoc(roomRef)).data() as GameState;
-  const players = currentData.players || [];
-  
-  if (!players.find(p => p.id === player.id)) {
-    await updateDoc(roomRef, {
-      players: [...players, player]
+  try {
+    await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(roomRef);
+      
+      if (!snap.exists()) {
+        const initialState = await createRoom(roomId);
+        transaction.update(roomRef, {
+          players: [player]
+        });
+      } else {
+        const currentData = snap.data() as GameState;
+        const players = currentData.players || [];
+        if (!players.find(p => p.id === player.id)) {
+          transaction.update(roomRef, {
+            players: [...players, player]
+          });
+        }
+      }
     });
+  } catch (error) {
+    console.error("Error joining room:", error);
   }
 
   return player;
@@ -65,89 +75,93 @@ export const submitClue = async (roomId: string, clue: Clue) => {
   await updateDoc(roomRef, {
     clue,
     phase: 'guess',
-    votes: {} // Clear votes for new round
+    votes: {}
   });
 };
 
 export const castVote = async (roomId: string, cardId: number, playerId: string) => {
   const roomRef = doc(db, "rooms", roomId);
-  const snap = await getDoc(roomRef);
-  const state = snap.data() as GameState;
-
-  const currentVotes = state.votes[cardId] || [];
-  const newVotes = currentVotes.includes(playerId) 
-    ? currentVotes.filter(id => id !== playerId)
-    : [...currentVotes, playerId];
-
-  const updatedVotes = { ...state.votes, [cardId]: newVotes };
   
-  // Check if consensus is reached
-  const teamOperatives = state.players.filter(p => p.team === state.turn && p.role === 'operative');
-  const operativeCount = teamOperatives.length;
+  await runTransaction(db, async (transaction) => {
+    const snap = await transaction.get(roomRef);
+    if (!snap.exists()) return;
+    
+    const state = snap.data() as GameState;
+    if (state.winner) return;
 
-  if (newVotes.length >= operativeCount && operativeCount > 0) {
-    // Consensus reached, reveal card
-    await revealCard(roomId, cardId, state);
-  } else {
-    await updateDoc(roomRef, { votes: updatedVotes });
-  }
-};
+    const currentVotes = state.votes[cardId] || [];
+    const isAdding = !currentVotes.includes(playerId);
+    
+    // Clear other votes for this player (one vote at a time)
+    const updatedVotes = { ...state.votes };
+    Object.keys(updatedVotes).forEach(cid => {
+      updatedVotes[Number(cid)] = (updatedVotes[Number(cid)] || []).filter(id => id !== playerId);
+    });
 
-const revealCard = async (roomId: string, cardId: number, state: GameState) => {
-  const roomRef = doc(db, "rooms", roomId);
-  const card = state.cards.find(c => c.id === cardId)!;
-  
-  const newCards = state.cards.map(c => 
-    c.id === cardId ? { ...c, revealed: true } : c
-  );
-
-  let nextTurn = state.turn;
-  let nextPhase = state.phase;
-  let redScore = state.redScore;
-  let blueScore = state.blueScore;
-  let winner = state.winner;
-
-  if (card.type === 'red') {
-    redScore--;
-    if (state.turn === 'blue') {
-      nextTurn = 'red';
-      nextPhase = 'clue';
+    if (isAdding) {
+      updatedVotes[cardId] = [...(updatedVotes[cardId] || []), playerId];
     }
-  } else if (card.type === 'blue') {
-    blueScore--;
-    if (state.turn === 'red') {
-      nextTurn = 'blue';
-      nextPhase = 'clue';
+
+    // Check consensus
+    const teamOperatives = state.players.filter(p => p.team === state.turn && p.role === 'operative');
+    const operativeCount = teamOperatives.length;
+    const currentCardVotes = updatedVotes[cardId] || [];
+
+    if (currentCardVotes.length >= operativeCount && operativeCount > 0) {
+      // Consensus reached, reveal card
+      const card = state.cards.find(c => c.id === cardId)!;
+      const newCards = state.cards.map(c => 
+        c.id === cardId ? { ...c, revealed: true } : c
+      );
+
+      let nextTurn = state.turn;
+      let nextPhase = state.phase;
+      let redScore = state.redScore;
+      let blueScore = state.blueScore;
+      let winner = state.winner;
+
+      if (card.type === 'red') {
+        redScore--;
+        if (state.turn === 'blue') {
+          nextTurn = 'red';
+          nextPhase = 'clue';
+        }
+      } else if (card.type === 'blue') {
+        blueScore--;
+        if (state.turn === 'red') {
+          nextTurn = 'blue';
+          nextPhase = 'clue';
+        }
+      } else if (card.type === 'neutral') {
+        nextTurn = state.turn === 'red' ? 'blue' : 'red';
+        nextPhase = 'clue';
+      } else if (card.type === 'assassin') {
+        winner = state.turn === 'red' ? 'blue' : 'red';
+      }
+
+      if (redScore === 0) winner = 'red';
+      if (blueScore === 0) winner = 'blue';
+
+      transaction.update(roomRef, {
+        cards: newCards,
+        redScore,
+        blueScore,
+        turn: nextTurn,
+        phase: nextPhase,
+        winner,
+        clue: nextPhase === 'clue' ? null : state.clue,
+        votes: {} // Clear all votes after reveal
+      });
+    } else {
+      transaction.update(roomRef, { votes: updatedVotes });
     }
-  } else if (card.type === 'neutral') {
-    nextTurn = state.turn === 'red' ? 'blue' : 'red';
-    nextPhase = 'clue';
-  } else if (card.type === 'assassin') {
-    winner = state.turn === 'red' ? 'blue' : 'red';
-  }
-
-  if (redScore === 0) winner = 'red';
-  if (blueScore === 0) winner = 'blue';
-
-  await updateDoc(roomRef, {
-    cards: newCards,
-    redScore,
-    blueScore,
-    turn: nextTurn,
-    phase: nextPhase,
-    winner,
-    clue: nextPhase === 'clue' ? null : state.clue,
-    votes: {} // Clear all votes after reveal
   });
 };
 
 export const endTurn = async (roomId: string) => {
   const roomRef = doc(db, "rooms", roomId);
-  const snap = await getDoc(roomRef);
-  const state = snap.data() as GameState;
-  
   await updateDoc(roomRef, {
-    turn: state.turn === 'red' ? 'blue' : 'red',
+    turn: (await getDoc(roomRef)).data()?.turn === 'red' ? 'blue' : 'red',
     phase: 'clue',
     clue: null,
     votes: {}
